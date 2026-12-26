@@ -93,6 +93,48 @@ function buildGiantSectionHtml() {
 </html>`;
 }
 
+const SPAN_TABLE_HTML = `<!doctype html>
+<html>
+  <head><title>Span Table</title></head>
+  <body>
+    <main>
+      <h1>Regional Pricing</h1>
+      <table>
+        <thead>
+          <tr><th rowspan="2">Plan</th><th colspan="2">US</th></tr>
+          <tr><th>Seats</th><th>Price</th></tr>
+        </thead>
+        <tbody>
+          <tr><td rowspan="2">Starter</td><td>5</td><td>$10</td></tr>
+          <tr><td>10</td><td>$18</td></tr>
+        </tbody>
+      </table>
+    </main>
+  </body>
+</html>`;
+
+const MARKDOWN_DOC = `# Auth Guide
+Use bearer tokens on every request.
+
+## Rate Limits
+The markdown API allows 60 requests per minute.
+`;
+
+const JSON_DOC = JSON.stringify({
+  service: 'scar-api',
+  limits: { uploadsPerMinute: 120, burst: 20 },
+});
+
+const JS_SHELL_HTML = `<!doctype html>
+<html>
+  <head><title>SPA App</title></head>
+  <body>
+    <div id="root"></div>
+    <script src="/bundle.js"></script>
+  </body>
+</html>`;
+
+let watchedVersion = 1;
 let fixtureServer;
 let fixtureBaseUrl;
 let scarServer;
@@ -134,6 +176,37 @@ before(async () => {
     if (req.url === '/giant-section') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(buildGiantSectionHtml());
+      return;
+    }
+    if (req.url === '/span-table') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(SPAN_TABLE_HTML);
+      return;
+    }
+    if (req.url === '/guide.md') {
+      res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8' });
+      res.end(MARKDOWN_DOC);
+      return;
+    }
+    if (req.url === '/limits.json') {
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON_DOC);
+      return;
+    }
+    if (req.url === '/spa-shell') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(JS_SHELL_HTML);
+      return;
+    }
+    if (req.url === '/watched') {
+      const etag = `"v${watchedVersion}"`;
+      if (req.headers['if-none-match'] === etag) {
+        res.writeHead(304, { etag });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', etag });
+      res.end(`<html><body><main><h1>Status</h1><p>Version ${watchedVersion} live.</p></main></body></html>`);
       return;
     }
     res.writeHead(404);
@@ -316,4 +389,84 @@ test('Blocker 1 hardened: oversized single section is sub-chunked and ranked', a
     slice_id: topSlice.slice_id,
   });
   assert.match(openRes.data.content, /250 records per request/i);
+});
+
+test('Blocker 7 nice-to-have: tables expand rowspan and colspan', async () => {
+  const url = `${fixtureBaseUrl}/span-table`;
+  const inspectRes = await postJson(`${scarBaseUrl}/inspect`, {
+    contract: CONTRACT_VERSION,
+    url,
+    query: 'Starter seats price',
+  });
+  const tableSlice = inspectRes.data.outline.find((s) => s.kind === 'table');
+  assert.ok(tableSlice);
+
+  const openRes = await postJson(`${scarBaseUrl}/open`, {
+    contract: CONTRACT_VERSION,
+    url,
+    slice_id: tableSlice.slice_id,
+  });
+  assert.match(openRes.data.content, /Plan: Starter \| US - Seats: 5 \| US - Price: \$10/);
+  assert.match(openRes.data.content, /Plan: Starter \| US - Seats: 10 \| US - Price: \$18/);
+});
+
+test('Non-HTML nice-to-have: slices Markdown and JSON responses', async () => {
+  const mdInspect = await postJson(`${scarBaseUrl}/inspect`, {
+    contract: CONTRACT_VERSION,
+    url: `${fixtureBaseUrl}/guide.md`,
+    query: 'rate limits requests per minute',
+  });
+  assert.equal(mdInspect.data.outline[0].title, 'Rate Limits');
+  const mdOpen = await postJson(`${scarBaseUrl}/open`, {
+    contract: CONTRACT_VERSION,
+    url: `${fixtureBaseUrl}/guide.md`,
+    slice_id: mdInspect.data.outline[0].slice_id,
+  });
+  assert.match(mdOpen.data.content, /60 requests per minute/);
+
+  const jsonInspect = await postJson(`${scarBaseUrl}/inspect`, {
+    contract: CONTRACT_VERSION,
+    url: `${fixtureBaseUrl}/limits.json`,
+    query: 'uploadsPerMinute',
+  });
+  assert.equal(jsonInspect.data.outline[0].title, 'limits');
+  const jsonOpen = await postJson(`${scarBaseUrl}/open`, {
+    contract: CONTRACT_VERSION,
+    url: `${fixtureBaseUrl}/limits.json`,
+    slice_id: jsonInspect.data.outline[0].slice_id,
+  });
+  assert.match(jsonOpen.data.content, /120/);
+});
+
+test('Blocker 8 nice-to-have: ETag 304 and content-hash page_changed warning', async () => {
+  clearCache();
+  watchedVersion = 1;
+  const url = `${fixtureBaseUrl}/watched`;
+
+  const first = await fetchPage(url);
+  assert.equal(first.changed, false);
+  assert.equal(first.cacheHit, false);
+
+  const unchanged = await fetchPage(url, { skipCache: true });
+  assert.equal(unchanged.cacheHit, true);
+  assert.equal(unchanged.changed, false);
+
+  watchedVersion = 2;
+  const changedInspect = await postJson(`${scarBaseUrl}/inspect`, {
+    contract: CONTRACT_VERSION,
+    url,
+    query: 'status',
+    skipCache: true,
+  });
+  assert.ok(changedInspect.data.warnings.some((w) => w.startsWith('page_changed:')));
+});
+
+test('JS shell warning detects empty SPA mount points', async () => {
+  const res = await postJson(`${scarBaseUrl}/inspect`, {
+    contract: CONTRACT_VERSION,
+    url: `${fixtureBaseUrl}/spa-shell`,
+    query: 'content',
+  });
+  assert.equal(res.status, 200);
+  assert.ok(res.data.warnings.some((w) => w.startsWith('js_shell_detected:')));
 });

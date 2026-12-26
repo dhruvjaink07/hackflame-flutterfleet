@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { ApiError, DEFAULT_TIMEOUT_MS } from '../contract.js';
 
 const CACHE_TTL_MS = 60_000;
@@ -6,6 +7,10 @@ const pageCache = new Map();
 
 export function clearCache() {
   pageCache.clear();
+}
+
+function hashContent(text) {
+  return createHash('sha256').update(text || '').digest('hex').slice(0, 16);
 }
 
 function validateUrl(rawUrl) {
@@ -34,12 +39,18 @@ function setCached(url, entry) {
 
 export async function fetchPage(rawUrl, { timeoutMs = DEFAULT_TIMEOUT_MS, skipCache = false } = {}) {
   const url = validateUrl(rawUrl);
+  const cached = pageCache.get(url);
 
-  if (!skipCache) {
-    const cached = pageCache.get(url);
-    if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
-      return { ...cached, cacheHit: true };
-    }
+  if (!skipCache && cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
+    return { ...cached, cacheHit: true, changed: false };
+  }
+
+  const headers = {
+    'user-agent': 'ScarAgentSearch/0.1 (+https://hack.produck.dev/flame)',
+    accept: 'text/html,application/xhtml+xml,text/markdown,text/plain;q=0.9,application/json;q=0.8,*/*;q=0.5',
+  };
+  if (cached?.etag) {
+    headers['if-none-match'] = cached.etag;
   }
 
   let res;
@@ -48,10 +59,7 @@ export async function fetchPage(rawUrl, { timeoutMs = DEFAULT_TIMEOUT_MS, skipCa
       method: 'GET',
       redirect: 'follow',
       signal: AbortSignal.timeout(timeoutMs),
-      headers: {
-        'user-agent': 'ScarAgentSearch/0.1 (+https://hack.produck.dev/flame)',
-        accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5',
-      },
+      headers,
     });
   } catch (err) {
     const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
@@ -62,12 +70,27 @@ export async function fetchPage(rawUrl, { timeoutMs = DEFAULT_TIMEOUT_MS, skipCa
     );
   }
 
+  if (res.status === 304 && cached) {
+    const refreshed = {
+      ...cached,
+      fetchedAt: Date.now(),
+      cacheHit: true,
+      changed: false,
+      previousHash: cached.contentHash,
+    };
+    setCached(url, refreshed);
+    return refreshed;
+  }
+
   const contentType = res.headers.get('content-type') || '';
+  const etag = res.headers.get('etag') || null;
   const lastModified = res.headers.get('last-modified');
   const date = lastModified && !Number.isNaN(Date.parse(lastModified))
     ? new Date(lastModified).toISOString().slice(0, 10)
     : null;
   const html = await res.text();
+  const contentHash = hashContent(html);
+  const changed = Boolean(cached && cached.contentHash && cached.contentHash !== contentHash);
 
   const entry = {
     url,
@@ -75,6 +98,10 @@ export async function fetchPage(rawUrl, { timeoutMs = DEFAULT_TIMEOUT_MS, skipCa
     status: res.status,
     contentType,
     date,
+    etag,
+    contentHash,
+    previousHash: cached?.contentHash || null,
+    changed,
     html,
     fetchedAt: Date.now(),
     cacheHit: false,

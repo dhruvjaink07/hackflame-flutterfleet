@@ -38,33 +38,80 @@ function extractPageDate($, fallbackDate) {
   return fallbackDate || null;
 }
 
+function buildTableGrid($, $table) {
+  const $theadRows = $table.find('thead tr');
+  const $tbodyRows = $table.find('tbody tr');
+  const $allRows = $theadRows.length
+    ? [...$theadRows.toArray(), ...$tbodyRows.toArray()]
+    : $table.find('tr').toArray();
+
+  const headerRowCount = $theadRows.length;
+  const grid = [];
+  let maxCols = 0;
+
+  $allRows.forEach((tr, rowIdx) => {
+    if (!grid[rowIdx]) grid[rowIdx] = [];
+    let colIdx = 0;
+
+    $(tr).find('th,td').each((_, cell) => {
+      while (grid[rowIdx][colIdx] !== undefined) colIdx += 1;
+
+      const $cell = $(cell);
+      const text = cleanText($cell.text());
+      const rowspan = Math.max(1, parseInt($cell.attr('rowspan') || '1', 10) || 1);
+      const colspan = Math.max(1, parseInt($cell.attr('colspan') || '1', 10) || 1);
+
+      for (let r = 0; r < rowspan; r += 1) {
+        if (!grid[rowIdx + r]) grid[rowIdx + r] = [];
+        for (let c = 0; c < colspan; c += 1) {
+          grid[rowIdx + r][colIdx + c] = text;
+        }
+      }
+
+      colIdx += colspan;
+      if (colIdx > maxCols) maxCols = colIdx;
+    });
+  });
+
+  return { grid, maxCols, headerRowCount, firstRowHasTh: $allRows.length > 0 && $($allRows[0]).find('th').length > 0 };
+}
+
 function serializeTable($, tableEl) {
   const $table = $(tableEl);
-  let headers = [];
+  const { grid, maxCols, headerRowCount, firstRowHasTh } = buildTableGrid($, $table);
+  if (grid.length === 0 || maxCols === 0) return '';
 
-  const $theadRow = $table.find('thead tr').first();
-  if ($theadRow.length) {
-    headers = $theadRow.find('th,td').map((_, cell) => cleanText($(cell).text())).get();
+  let headers = [];
+  let dataStart = 0;
+
+  if (headerRowCount > 0) {
+    headers = Array.from({ length: maxCols }, (_, col) => {
+      const parts = [];
+      for (let r = 0; r < headerRowCount; r += 1) {
+        const val = cleanText(grid[r]?.[col] || '');
+        if (val && parts[parts.length - 1] !== val) parts.push(val);
+      }
+      return parts.join(' - ') || `col_${col + 1}`;
+    });
+    dataStart = headerRowCount;
+  } else if (firstRowHasTh) {
+    headers = Array.from({ length: maxCols }, (_, col) => cleanText(grid[0]?.[col] || '') || `col_${col + 1}`);
+    dataStart = 1;
   }
 
   const rows = [];
-  const $rowSource = $theadRow.length ? $table.find('tbody tr') : $table.find('tr');
-  $rowSource.each((rowIdx, tr) => {
-    const cells = $(tr).find('th,td').map((_, cell) => cleanText($(cell).text())).get();
-    if (cells.length === 0 || cells.every((c) => c === '')) return;
-
-    if (headers.length === 0 && rowIdx === 0 && $(tr).find('th').length > 0) {
-      headers = cells;
-      return;
-    }
+  for (let r = dataStart; r < grid.length; r += 1) {
+    const row = grid[r] || [];
+    const cells = Array.from({ length: maxCols }, (_, col) => cleanText(row[col] || ''));
+    if (cells.every((c) => c === '')) continue;
 
     if (headers.length > 0) {
-      const pairs = cells.map((val, i) => `${headers[i] || `col_${i + 1}`}: ${val}`);
+      const pairs = cells.map((val, i) => `${headers[i]}: ${val}`);
       rows.push(pairs.join(' | '));
     } else {
       rows.push(cells.join(' | '));
     }
-  });
+  }
 
   if (rows.length === 0) return '';
   const caption = cleanText($table.find('caption').text());
@@ -142,10 +189,104 @@ function splitOversizedText(parts) {
   return chunks;
 }
 
+function pushSectionSlices(slices, sectionCount, title, parts) {
+  const joined = parts.join('\n').trim();
+  if (!joined) return sectionCount;
+  const nextCount = sectionCount + 1;
+  const baseSlug = slugify(title);
+
+  if (estimateTokens(joined) <= MAX_SECTION_TOKENS) {
+    slices.push({
+      slice_id: `s${nextCount}-${baseSlug}`,
+      kind: 'section',
+      title,
+      content: joined,
+      tokens: estimateTokens(joined),
+    });
+  } else {
+    const subChunks = splitOversizedText(parts);
+    subChunks.forEach((chunk, idx) => {
+      slices.push({
+        slice_id: `s${nextCount}-${baseSlug}-p${idx + 1}`,
+        kind: 'section',
+        title: `${title} (part ${idx + 1}/${subChunks.length})`,
+        content: chunk,
+        tokens: estimateTokens(chunk),
+      });
+    });
+  }
+  return nextCount;
+}
+
+export function parseMarkdownToSlices(text, { fallbackDate = null } = {}) {
+  const raw = text || '';
+  const rawPageTokens = estimateTokens(raw);
+  const slices = [];
+  const warnings = [];
+  let sectionCount = 0;
+  let currentTitle = 'Overview';
+  let currentParts = [];
+
+  for (const line of raw.split(/\r?\n/)) {
+    const heading = line.match(/^(#{1,4})\s+(.+)$/);
+    if (heading) {
+      sectionCount = pushSectionSlices(slices, sectionCount, currentTitle, currentParts);
+      currentTitle = heading[2].trim();
+      currentParts = [];
+      continue;
+    }
+    const trimmed = line.trim();
+    if (trimmed) currentParts.push(trimmed);
+  }
+  sectionCount = pushSectionSlices(slices, sectionCount, currentTitle, currentParts);
+
+  return { date: fallbackDate || null, rawPageTokens, slices, warnings, isJsShell: false };
+}
+
+export function parseJsonToSlices(rawText, { fallbackDate = null } = {}) {
+  const warnings = [];
+  let data;
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    return parseMarkdownToSlices(rawText, { fallbackDate });
+  }
+
+  const slices = [];
+  let sectionCount = 0;
+
+  if (Array.isArray(data)) {
+    const parts = data.map((item, idx) => `[${idx}] ${JSON.stringify(item)}`);
+    sectionCount = pushSectionSlices(slices, sectionCount, 'JSON Array', parts);
+  } else if (data && typeof data === 'object') {
+    for (const [key, value] of Object.entries(data)) {
+      const pretty = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+      sectionCount = pushSectionSlices(slices, sectionCount, key, [pretty]);
+    }
+  } else {
+    sectionCount = pushSectionSlices(slices, sectionCount, 'JSON Value', [String(data)]);
+  }
+
+  return { date: fallbackDate || null, rawPageTokens: estimateTokens(rawText), slices, warnings, isJsShell: false };
+}
+
+export function parseContentToSlices(body, { contentType = '', fallbackDate = null } = {}) {
+  const ct = (contentType || '').toLowerCase();
+  if (ct.includes('application/json') || ct.includes('+json')) {
+    return parseJsonToSlices(body, { fallbackDate });
+  }
+  if (ct.includes('text/markdown') || ct.includes('text/plain')) {
+    return parseMarkdownToSlices(body, { fallbackDate });
+  }
+  return parseHtmlToSlices(body, { fallbackDate });
+}
+
 export function parseHtmlToSlices(html, { fallbackDate = null } = {}) {
   const $ = load(html || '');
   const date = extractPageDate($, fallbackDate);
   const { hiddenEntries, warnings } = extractHiddenContent($);
+  const scriptCount = $('script').length;
+  const hasSpaMount = $('#root, #app, #__next, #__nuxt, [data-reactroot]').length > 0;
 
   // Drop non-content noise before slicing.
   $('script, style, noscript, svg, iframe').remove();
@@ -156,7 +297,9 @@ export function parseHtmlToSlices(html, { fallbackDate = null } = {}) {
       ? $('article').first()
       : $('body');
 
-  const rawPageTokens = estimateTokens(cleanText($root.text()));
+  const rootText = cleanText($root.text());
+  const rawPageTokens = estimateTokens(rootText);
+  const isJsShell = scriptCount > 0 && hasSpaMount && rootText.length < 120;
   const slices = [];
   let sectionCount = 0;
   let tableCount = 0;
@@ -165,32 +308,7 @@ export function parseHtmlToSlices(html, { fallbackDate = null } = {}) {
   let currentParts = [];
 
   const flushSection = () => {
-    const joined = currentParts.join('\n').trim();
-    if (!joined) return;
-    sectionCount += 1;
-    const baseSlug = slugify(currentTitle);
-
-    if (estimateTokens(joined) <= MAX_SECTION_TOKENS) {
-      slices.push({
-        slice_id: `s${sectionCount}-${baseSlug}`,
-        kind: 'section',
-        title: currentTitle,
-        content: joined,
-        tokens: estimateTokens(joined),
-      });
-    } else {
-      const subChunks = splitOversizedText(currentParts);
-      subChunks.forEach((chunk, idx) => {
-        slices.push({
-          slice_id: `s${sectionCount}-${baseSlug}-p${idx + 1}`,
-          kind: 'section',
-          title: `${currentTitle} (part ${idx + 1}/${subChunks.length})`,
-          content: chunk,
-          tokens: estimateTokens(chunk),
-        });
-      });
-    }
-
+    sectionCount = pushSectionSlices(slices, sectionCount, currentTitle, currentParts);
     currentParts = [];
   };
 
@@ -254,7 +372,7 @@ export function parseHtmlToSlices(html, { fallbackDate = null } = {}) {
     });
   }
 
-  return { date, rawPageTokens, slices, warnings };
+  return { date, rawPageTokens, slices, warnings, isJsShell };
 }
 
 export function rankOutline(slices, query) {
