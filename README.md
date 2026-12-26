@@ -115,6 +115,7 @@ All endpoints accept `POST` with JSON body and return JSON. Our server **never**
 ```bash
 npm install
 npm test      # 12/12 unit & integration tests
+npm run smoke # live agent-search/1 pre-benchmark smoke check
 npm start     # listens on http://127.0.0.1:8787 (override via PORT)
 ```
 
