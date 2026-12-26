@@ -58,7 +58,7 @@ function accountKey(account) {
   return hashContent(raw);
 }
 
-async function resolveAccountCookie(targetUrl, account, timeoutMs) {
+export async function resolveAccountCookie(targetUrl, account, timeoutMs) {
   if (!account || typeof account !== 'object') return '';
   if (account.cookie && typeof account.cookie === 'string' && account.cookie.trim()) {
     return account.cookie.trim();
