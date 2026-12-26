@@ -470,3 +470,28 @@ test('JS shell warning detects empty SPA mount points', async () => {
   assert.equal(res.status, 200);
   assert.ok(res.data.warnings.some((w) => w.startsWith('js_shell_detected:')));
 });
+
+test('Huge page /inspect truncates outline to stay within 64 KiB cap', async () => {
+  const hugeHtml = `<html><body><main>${Array.from(
+    { length: 1200 },
+    (_, i) => `<section><h2>Very Long Documentation Section Heading Number ${i + 1}</h2><p>Details for section ${i + 1}.</p></section>`
+  ).join('')}</main></body></html>`;
+
+  const hugeServer = http.createServer((_, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(hugeHtml);
+  });
+  const hugeUrl = await listen(hugeServer);
+  try {
+    const res = await postJson(`${scarBaseUrl}/inspect`, {
+      contract: CONTRACT_VERSION,
+      url: hugeUrl,
+      query: 'section 500',
+    });
+    assert.equal(res.status, 200);
+    assert.ok(Buffer.byteLength(JSON.stringify(res.data), 'utf8') <= 64 * 1024);
+    assert.ok(res.data.warnings.some((w) => w.startsWith('outline_truncated:')));
+  } finally {
+    await new Promise((resolve) => hugeServer.close(resolve));
+  }
+});
