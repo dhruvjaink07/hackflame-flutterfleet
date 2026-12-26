@@ -1,18 +1,38 @@
 export const CONTRACT_VERSION = 'agent-search/1';
 export const MAX_FIND_INSPECT_BYTES = 64 * 1024;
 export const MAX_OPEN_BYTES = 256 * 1024;
+export const MAX_OUTLINE_SLICES = 200;
+export const MAX_FIND_RESULTS = 10;
+export const MAX_DETAIL_CHARS = 300;
 export const DEFAULT_TIMEOUT_MS = 20_000;
+
+export const ALLOWED_ERROR_CODES = new Set(['unsupported', 'blocked', 'not_found', 'internal']);
+export const ALLOWED_WARNING_CODES = new Set(['login_required', 'not_found', 'outdated', 'injection', 'partial', 'other']);
+export const ALLOWED_SLICE_KINDS = new Set(['section', 'table', 'chart']);
 
 export class ApiError extends Error {
   constructor(code, message, status = 400) {
     super(message);
-    this.code = code;
+    this.code = ALLOWED_ERROR_CODES.has(code) ? code : 'internal';
     this.status = status;
   }
 }
 
 export function errorBody(code, message) {
-  return { error: { code, message } };
+  const safeCode = ALLOWED_ERROR_CODES.has(code) ? code : 'internal';
+  return { error: { code: safeCode, message: String(message || 'Error') } };
+}
+
+export function makeWarning(code, detail) {
+  const safeCode = ALLOWED_WARNING_CODES.has(code) ? code : 'other';
+  const text = String(detail || '').replace(/\s+/g, ' ').trim().slice(0, MAX_DETAIL_CHARS);
+  return { code: safeCode, detail: text || safeCode };
+}
+
+export function clampWhy(text) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (clean.length <= MAX_DETAIL_CHARS) return clean;
+  return `${clean.slice(0, MAX_DETAIL_CHARS - 1)}…`;
 }
 
 export function estimateTokens(text) {

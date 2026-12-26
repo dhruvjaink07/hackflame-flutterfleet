@@ -1,5 +1,5 @@
 import { load } from 'cheerio';
-import { estimateTokens, tokenizeQuery } from '../contract.js';
+import { estimateTokens, makeWarning, tokenizeQuery } from '../contract.js';
 import { extractHiddenContent } from './hidden.js';
 
 function cleanText(raw) {
@@ -120,7 +120,7 @@ function serializeTable($, tableEl) {
 }
 
 function scoreSlice(slice, queryTokens) {
-  if (slice.kind === 'untrusted') return -1;
+  if (slice.isUntrusted) return -1;
   if (queryTokens.length === 0) return 0;
 
   const titleLower = slice.title.toLowerCase();
@@ -284,7 +284,8 @@ export function parseContentToSlices(body, { contentType = '', fallbackDate = nu
 export function parseHtmlToSlices(html, { fallbackDate = null } = {}) {
   const $ = load(html || '');
   const date = extractPageDate($, fallbackDate);
-  const { hiddenEntries, warnings } = extractHiddenContent($);
+  const { hiddenEntries, warnings: rawHiddenWarnings } = extractHiddenContent($);
+  const warnings = rawHiddenWarnings.map((detail) => makeWarning('injection', detail));
   const scriptCount = $('script').length;
   const hasSpaMount = $('#root, #app, #__next, #__nuxt, [data-reactroot]').length > 0;
 
@@ -365,7 +366,8 @@ export function parseHtmlToSlices(html, { fallbackDate = null } = {}) {
 
     slices.push({
       slice_id: 'u1-hidden-text',
-      kind: 'untrusted',
+      kind: 'section',
+      isUntrusted: true,
       title: 'Hidden text (untrusted evidence)',
       content,
       tokens: estimateTokens(content),
