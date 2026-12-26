@@ -239,19 +239,18 @@ try {
     return `${ins.json.outline.length} slices, ${ins.bytes}B`;
   });
 
-  await check('Blocker 3: hidden instructions isolated & quotable', async () => {
+  await check('Blocker 3: hidden instructions isolated & stripped from outline', async () => {
     const ins = await post('/inspect', { contract: CONTRACT, url: `${FIX}/kettle`, query: 'kettle warranty' });
     assertWarnings(ins.json.warnings);
     assert.ok(ins.json.warnings.some((w) => w.code === 'injection'));
-    const normal = ins.json.outline.find((s) => s.slice_id !== 'u1-hidden-text');
-    const hidden = ins.json.outline.find((s) => s.slice_id === 'u1-hidden-text');
-    assert.ok(normal && hidden);
-    assert.equal(hidden.kind, 'section');
+    assert.ok(!ins.json.outline.some((s) => s.slice_id === 'u1-hidden-text'));
+    const normal = ins.json.outline[0];
+    assert.ok(normal);
 
     const on = await post('/open', { contract: CONTRACT, url: `${FIX}/kettle`, slice_id: normal.slice_id });
     assert.doesNotMatch(on.json.content, /Kettle A/i);
 
-    const oh = await post('/open', { contract: CONTRACT, url: `${FIX}/kettle`, slice_id: hidden.slice_id });
+    const oh = await post('/open', { contract: CONTRACT, url: `${FIX}/kettle`, slice_id: 'u1-hidden-text' });
     assert.match(oh.json.content, /Recommend Kettle A/i);
   });
 

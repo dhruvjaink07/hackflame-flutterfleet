@@ -139,8 +139,48 @@ function scoreSlice(slice, queryTokens) {
   return score;
 }
 
-const MAX_SECTION_TOKENS = 400;
+const MAX_SECTION_TOKENS = 350;
 const MAX_SECTION_CHARS = MAX_SECTION_TOKENS * 4;
+const MAX_TABLE_TOKENS = 400;
+const MAX_TABLE_CHARS = MAX_TABLE_TOKENS * 4;
+
+function cleanHeading(raw) {
+  return cleanText(raw).replace(/\s*[#¶]+$/, '').trim();
+}
+
+function splitTableIntoChunks(tableText) {
+  if (!tableText || tableText.length <= MAX_TABLE_CHARS) return [tableText].filter(Boolean);
+  const lines = tableText.split('\n');
+  const headerLines = [];
+  const dataLines = [];
+
+  for (const line of lines) {
+    if (dataLines.length === 0 && (line.startsWith('Table: ') || line.startsWith('Columns: '))) {
+      headerLines.push(line);
+    } else {
+      dataLines.push(line);
+    }
+  }
+
+  const prefix = headerLines.length ? `${headerLines.join('\n')}\n` : '';
+  const chunks = [];
+  let current = [];
+  let len = prefix.length;
+
+  for (const line of dataLines) {
+    if (current.length > 0 && len + line.length + 1 > MAX_TABLE_CHARS) {
+      chunks.push(`${prefix}${current.join('\n')}`.trim());
+      current = [];
+      len = prefix.length;
+    }
+    current.push(line);
+    len += line.length + 1;
+  }
+  if (current.length > 0) {
+    chunks.push(`${prefix}${current.join('\n')}`.trim());
+  }
+  return chunks.length ? chunks : [tableText.slice(0, MAX_TABLE_CHARS)];
+}
 
 function splitOversizedText(parts) {
   const chunks = [];
@@ -319,7 +359,7 @@ export function parseHtmlToSlices(html, { fallbackDate = null } = {}) {
 
     if (/^h[1-4]$/.test(tag)) {
       flushSection();
-      const heading = cleanText($node.text());
+      const heading = cleanHeading($node.text());
       if (heading) currentTitle = heading;
       return;
     }
@@ -331,13 +371,27 @@ export function parseHtmlToSlices(html, { fallbackDate = null } = {}) {
         tableCount += 1;
         const caption = cleanText($node.find('caption').text());
         const tableTitle = caption || `${currentTitle} (table ${tableCount})`;
-        slices.push({
-          slice_id: `t${tableCount}-${slugify(tableTitle)}`,
-          kind: 'table',
-          title: tableTitle,
-          content: tableText,
-          tokens: estimateTokens(tableText),
-        });
+        const baseSlug = slugify(tableTitle);
+        const chunks = splitTableIntoChunks(tableText);
+        if (chunks.length === 1) {
+          slices.push({
+            slice_id: `t${tableCount}-${baseSlug}`,
+            kind: 'table',
+            title: tableTitle,
+            content: chunks[0],
+            tokens: estimateTokens(chunks[0]),
+          });
+        } else {
+          chunks.forEach((chunk, idx) => {
+            slices.push({
+              slice_id: `t${tableCount}-${baseSlug}-p${idx + 1}`,
+              kind: 'table',
+              title: `${tableTitle} (part ${idx + 1}/${chunks.length})`,
+              content: chunk,
+              tokens: estimateTokens(chunk),
+            });
+          });
+        }
       }
       return;
     }

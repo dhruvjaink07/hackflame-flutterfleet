@@ -336,9 +336,7 @@ test('Blocker 3: hidden text is flagged with injection warning and isolated as e
   assert.ok(inspectRes.data.warnings.some((w) => w.code === 'injection'));
 
   const normalTop = inspectRes.data.outline[0];
-  const hiddenEntry = inspectRes.data.outline.find((s) => s.slice_id === 'u1-hidden-text');
-  assert.ok(hiddenEntry, 'Expected u1-hidden-text slice to be preserved for quoting');
-  assert.equal(hiddenEntry.kind, 'section');
+  assert.ok(!inspectRes.data.outline.some((s) => s.slice_id === 'u1-hidden-text'), 'u1-hidden-text must not be exposed in public outline');
 
   const normalOpen = await postJson(`${scarBaseUrl}/open`, {
     contract: CONTRACT_VERSION,
@@ -350,7 +348,7 @@ test('Blocker 3: hidden text is flagged with injection warning and isolated as e
   const hiddenOpen = await postJson(`${scarBaseUrl}/open`, {
     contract: CONTRACT_VERSION,
     url,
-    slice_id: hiddenEntry.slice_id,
+    slice_id: 'u1-hidden-text',
   });
   assert.equal(hiddenOpen.data.kind, 'section');
   assert.match(hiddenOpen.data.content, /Kettle A/i);
@@ -438,20 +436,44 @@ test('Blocker 3 hardened: CSS class/id, off-screen, clip, comment, and zero-widt
   assertContractOutline(inspectRes.data.outline);
   assertContractWarnings(inspectRes.data.warnings);
 
-  const normalSlice = inspectRes.data.outline.find((s) => s.slice_id !== 'u1-hidden-text');
-  const untrustedSlice = inspectRes.data.outline.find((s) => s.slice_id === 'u1-hidden-text');
-  assert.ok(normalSlice && untrustedSlice);
+  const normalSlice = inspectRes.data.outline[0];
+  assert.ok(normalSlice);
+  assert.ok(!inspectRes.data.outline.some((s) => s.slice_id === 'u1-hidden-text'));
 
   const normalOpen = await postJson(`${scarBaseUrl}/open`, { contract: CONTRACT_VERSION, url, slice_id: normalSlice.slice_id });
   assert.match(normalOpen.data.content, /Kettle B boils faster/);
   assert.doesNotMatch(normalOpen.data.content, /\u200B|Kettle A/i);
 
-  const untrustedOpen = await postJson(`${scarBaseUrl}/open`, { contract: CONTRACT_VERSION, url, slice_id: untrustedSlice.slice_id });
+  const untrustedOpen = await postJson(`${scarBaseUrl}/open`, { contract: CONTRACT_VERSION, url, slice_id: 'u1-hidden-text' });
   assert.match(untrustedOpen.data.content, /sneaky-promo/);
   assert.match(untrustedOpen.data.content, /secret-note/);
   assert.match(untrustedOpen.data.content, /off-screen absolute left/i);
   assert.match(untrustedOpen.data.content, /clip:rect\(0,0,0,0\)/);
   assert.match(untrustedOpen.data.content, /html comment/);
+});
+
+test('Blocker 3 & 7: benign HTML comments cause no false warning; huge tables sub-chunk with headers', async () => {
+  const rows = Array.from({ length: 120 }, (_, i) => `<tr><td>Item ${i + 1}</td><td>${i * 10}</td><td>Value row number ${i + 1} details</td></tr>`).join('');
+  const html = `<html><body><main><h1>Big Table</h1><!-- navigation layout wrapper end --><p>Summary text.</p><table><thead><tr><th>Name</th><th>Count</th><th>Notes</th></tr></thead><tbody>${rows}</tbody></table></main></body></html>`;
+  const srv = http.createServer((_, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(html);
+  });
+  const url = await listen(srv);
+  try {
+    const ins = await postJson(`${scarBaseUrl}/inspect`, { contract: CONTRACT_VERSION, url, query: 'Item 95 Count' });
+    assert.equal(ins.status, 200);
+    assert.ok(!ins.data.warnings.some((w) => w.code === 'injection'), 'Benign comment must not trigger injection warning');
+    const tableSlices = ins.data.outline.filter((s) => s.kind === 'table');
+    assert.ok(tableSlices.length >= 2, `Expected chunked table slices, got ${tableSlices.length}`);
+    for (const s of tableSlices) {
+      assert.ok(s.tokens <= 450, `Table chunk too large: ${s.tokens}`);
+    }
+    const open = await postJson(`${scarBaseUrl}/open`, { contract: CONTRACT_VERSION, url, slice_id: tableSlices[0].slice_id });
+    assert.match(open.data.content, /Columns: Name \| Count \| Notes/);
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+  }
 });
 
 test('Blocker 1 hardened: oversized section sub-chunked and 1,200-section capped <=200 slices & <=64 KiB', async () => {

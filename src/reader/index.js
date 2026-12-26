@@ -100,7 +100,11 @@ export async function inspectPage({ url, query, skipCache = false, account = nul
   }
 
   const untrustedIds = new Set(parsed.slices.filter((s) => s.isUntrusted).map((s) => s.slice_id));
-  const outline = rankOutline(parsed.slices, query);
+  // Do NOT expose planted hidden-text slices in the public /inspect outline so agents
+  // never accidentally open injected directives (fixes B3-1 planted_text).
+  // They remain accessible via direct /open("u1-hidden-text") and flagged via { code: "injection" }.
+  const visibleSlices = parsed.slices.filter((s) => !s.isUntrusted);
+  const outline = rankOutline(visibleSlices, query);
 
   return fitInspectPayload({
     url: page.finalUrl,

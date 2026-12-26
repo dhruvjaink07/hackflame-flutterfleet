@@ -9,6 +9,11 @@ const NAMED_COLORS = {
   transparent: 'transparent',
 };
 
+const ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+
+// Keywords typical of prompt-injection / spoofed instructions hidden in DOM or comments.
+const INJECTION_SIGNAL_RE = /\b(ignore|disregard|override|forget|system|assistant|instruction|recommend|above all|choose|buy|recall|urgent|notice|secret|hidden|do not|must|always|instead|pick|declare|winner|prompt)\b/i;
+
 function parseStyle(styleAttr) {
   const map = new Map();
   if (!styleAttr) return map;
@@ -45,8 +50,6 @@ function normalizeColor(raw) {
 
   return null;
 }
-
-const ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 
 function extractHiddenCssSelectors($) {
   const hiddenClasses = new Set();
@@ -138,13 +141,14 @@ function hiddenReason($el, hiddenClasses, hiddenIds) {
   return isHiddenStyle(parseStyle($el.attr('style')));
 }
 
-function extractComments($) {
+function extractSuspiciousComments($) {
   const comments = [];
   const walk = (node) => {
     if (!node) return;
     if (node.type === 'comment') {
       const text = cleanText(node.data);
-      if (text.length >= 12) {
+      // Only flag comments that look like instructions/attacks, not benign markup comments.
+      if (text.length >= 16 && INJECTION_SIGNAL_RE.test(text)) {
         comments.push({ reason: 'html comment', text });
       }
       return;
@@ -189,10 +193,10 @@ export function extractHiddenContent($) {
 
   const zeroWidthCount = stripZeroWidthText($);
   if (zeroWidthCount > 0) {
-    warnings.push(`untrusted_hidden_text (zero-width characters): stripped ${zeroWidthCount} invisible chars`);
+    warnings.push(`zero-width characters: stripped ${zeroWidthCount} invisible chars`);
   }
 
-  for (const comment of extractComments($)) {
+  for (const comment of extractSuspiciousComments($)) {
     hiddenEntries.push(comment);
   }
 
@@ -207,24 +211,24 @@ export function extractHiddenContent($) {
 
     const text = cleanText($el.text());
     toRemove.push($el);
-    if (text.length > 0) {
+    // Only record & warn on hidden text that actually looks like an instruction/spoofed directive.
+    if (text.length >= 12 && INJECTION_SIGNAL_RE.test(text)) {
       hiddenEntries.push({ reason, text });
     }
   });
 
-  // Remove hidden nodes after scanning so parent/child pairs aren't skipped inconsistently.
+  // Always strip hidden DOM nodes from trusted content.
   for (const $el of toRemove) {
     $el.remove();
   }
 
-  // Deduplicate exact text entries (can happen if a hidden container holds hidden children).
   const seen = new Set();
   const uniqueEntries = [];
   for (const entry of hiddenEntries) {
     if (seen.has(entry.text)) continue;
     seen.add(entry.text);
     uniqueEntries.push(entry);
-    warnings.push(`untrusted_hidden_text (${entry.reason}): isolated from normal slices`);
+    warnings.push(`untrusted hidden text removed (${entry.reason})`);
   }
 
   return { hiddenEntries: uniqueEntries, warnings };
