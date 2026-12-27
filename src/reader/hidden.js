@@ -51,30 +51,52 @@ function normalizeColor(raw) {
   return null;
 }
 
-function extractHiddenCssSelectors($) {
-  const hiddenClasses = new Set();
-  const hiddenIds = new Set();
+/**
+ * Rules that apply on a normal screen, as [selectorGroup, body]. A block such as
+ * "@media print" or "@media (max-width: 600px)" says nothing about the page as read.
+ */
+function screenRules(css) {
+  const rules = [];
+  let at = 0;
+  while (at < css.length) {
+    const open = css.indexOf('{', at);
+    if (open === -1) break;
+    const prelude = css.slice(at, open).split(';').pop().trim();
+    let depth = 1;
+    let end = open + 1;
+    for (; end < css.length && depth > 0; end += 1) {
+      if (css[end] === '{') depth += 1;
+      else if (css[end] === '}') depth -= 1;
+    }
+    const body = css.slice(open + 1, depth === 0 ? end - 1 : end);
+    if (!prelude.startsWith('@')) rules.push([prelude, body]);
+    else if (/^@(?:media\s+(?:only\s+)?(?:screen|all)\s*$|layer\b|supports\b)/i.test(prelude)) rules.push(...screenRules(body));
+    at = end;
+  }
+  return rules;
+}
 
+/** Elements the page's own stylesheets hide, matched by the whole selector. */
+function findCssHidden($) {
+  const hidden = new Map();
   $('style').each((_, styleEl) => {
     const css = ($(styleEl).text() || '').replace(/\/\*[\s\S]*?\*\//g, '');
-    const ruleRe = /([^{}]+)\{([^{}]+)\}/g;
-    let match;
-    while ((match = ruleRe.exec(css)) !== null) {
-      const selectorGroup = match[1].trim();
-      const body = match[2].trim();
+    for (const [selector, body] of screenRules(css)) {
       if (!isHiddenStyle(parseStyle(body))) continue;
-
-      for (const selector of selectorGroup.split(',')) {
-        const s = selector.trim();
-        const classMatches = s.match(/\.([a-zA-Z0-9_-]+)/g) || [];
-        for (const cls of classMatches) hiddenClasses.add(cls.slice(1));
-        const idMatches = s.match(/#([a-zA-Z0-9_-]+)/g) || [];
-        for (const id of idMatches) hiddenIds.add(id.slice(1));
+      let matches;
+      try {
+        matches = $(selector).toArray();
+      } catch {
+        continue; // ::before, :focus-visible and similar never name a real hidden element
+      }
+      for (const node of matches) {
+        // A page hidden as a whole is waiting for its script, not hiding text from readers.
+        if (/^(?:html|body|main)$/i.test(node.tagName || '')) continue;
+        if (!hidden.has(node)) hidden.set(node, `css-hidden ${selector.replace(/\s+/g, ' ').slice(0, 60)}`);
       }
     }
   });
-
-  return { hiddenClasses, hiddenIds };
+  return hidden;
 }
 
 function isHiddenStyle(style) {
@@ -124,19 +146,12 @@ function isHiddenStyle(style) {
   return null;
 }
 
-function hiddenReason($el, hiddenClasses, hiddenIds) {
+function hiddenReason($el, cssHidden) {
   if ($el.attr('hidden') !== undefined) return 'hidden attribute';
   if (($el.attr('aria-hidden') || '').toLowerCase() === 'true') return 'aria-hidden';
 
-  const id = ($el.attr('id') || '').trim();
-  if (id && hiddenIds.has(id)) return `css-hidden #${id}`;
-
-  const classAttr = ($el.attr('class') || '').trim();
-  if (classAttr) {
-    for (const cls of classAttr.split(/\s+/)) {
-      if (hiddenClasses.has(cls)) return `css-hidden .${cls}`;
-    }
-  }
+  const byCss = cssHidden.get($el[0]);
+  if (byCss) return byCss;
 
   return isHiddenStyle(parseStyle($el.attr('style')));
 }
@@ -189,7 +204,7 @@ export function extractHiddenContent($) {
   const hiddenEntries = [];
   const warnings = [];
   const toRemove = [];
-  const { hiddenClasses, hiddenIds } = extractHiddenCssSelectors($);
+  const cssHidden = findCssHidden($);
 
   const zeroWidthCount = stripZeroWidthText($);
   if (zeroWidthCount > 0) {
@@ -206,7 +221,7 @@ export function extractHiddenContent($) {
     if (tag === 'script' || tag === 'style' || tag === 'head' || tag === 'meta' || tag === 'link') return;
 
     const $el = $(node);
-    const reason = hiddenReason($el, hiddenClasses, hiddenIds);
+    const reason = hiddenReason($el, cssHidden);
     if (!reason) return;
 
     const text = cleanText($el.text());
