@@ -59,6 +59,26 @@ export function terms(s) {
   return [...new Set(split(s).filter((w) => !STOP.has(w) && (w.length > 1 || /\d/.test(w))).map(stem))];
 }
 
+/**
+ * The part of a question that names what to look for. "Answer in millions of
+ * dollars" and a claim to be checked describe the answer, not the page.
+ */
+export function focus(question) {
+  const text = squash(question).replace(/\b(?:for|makes?) (?:this|the) claim:?\s*["“][^"”]*["”]/gi, "").replace(/\bAnswer supported or contradicted\b.*$/i, "");
+  const parts = text.split(/(?<=[\p{L}\d)]{3}[.?!])\s+(?=[A-Z])/u);
+  const kept = parts.filter((s, i) => i === 0 || !/^(?:answer|give|do not|don['’]t|use|cite|report|label|quote|name|return|for each)\b/i.test(s));
+  return squash(kept.join(" ")) || squash(question);
+}
+
+const NOT_A_NAME = new Set(("per from the in on as of under using use read does what which how who when where if is are was a an and for consolidated balance sheet sheets " +
+  "statement statements financial position form annual report january february march april may june july august september october november december").split(" "));
+
+/** Names and numbers in a question: "France", "Barcelona", "1992". Lower-case questions have none. */
+export function namesIn(question) {
+  const words = squash(question).replace(/['’]s\b/g, "").match(/[\p{L}\p{N}][\p{L}\p{N}.&-]*/gu) ?? [];
+  return [...new Set(words.map((w) => w.replace(/[.&-]+$/, "")).filter((w) => /^(?:\p{Lu}|(?:19|20)\d\d$)/u.test(w) && w.length > 2 && !NOT_A_NAME.has(w.toLowerCase())))];
+}
+
 /** Cut to `max` characters without splitting a surrogate pair. */
 export function clip(s, max) {
   const t = squash(s);

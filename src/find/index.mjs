@@ -7,7 +7,7 @@ import { fetchText } from "./net.mjs";
 import { siteSearch, webProviders } from "./providers.mjs";
 import { roleProfile, roleQuery, roleScore } from "./roles.mjs";
 import { authorityScore, findCopies, foreignScript, firstHandScore, isRecord, recordKind, spamScore } from "./signals.mjs";
-import { canonicalUrl, clip, htmlToText, terms, tokens } from "./text.mjs";
+import { canonicalUrl, clip, focus, htmlToText, terms, tokens } from "./text.mjs";
 
 export class FindError extends Error {
   constructor(code, message) {
@@ -31,7 +31,7 @@ function validate(body) {
   if (body.freshness != null && !(Number.isInteger(maxAge) && maxAge > 0)) bad("freshness.max_age_days must be a positive integer.");
   const searchUrl = body.source?.search_url ?? null;
   if (searchUrl !== null && !canonicalUrl(searchUrl)) bad("source.search_url must be an HTTP(S) URL.");
-  return { query: body.query.trim(), role: body.role ?? null, maxAge, searchUrl, cookie: typeof body.account?.cookie === "string" ? body.account.cookie : "" };
+  return { query: body.query.trim(), topic: focus(body.query), role: body.role ?? null, maxAge, searchUrl, cookie: typeof body.account?.cookie === "string" ? body.account.cookie : "" };
 }
 
 // Words that say what to do with the subject, or what kind of page is wanted, but never name it.
@@ -115,15 +115,15 @@ export function createFind({ fetchPage, providers = webProviders, allowPrivate =
       pool.set(url, { ...old, title: old.title || item.title, snippet: old.snippet || item.snippet, date: old.date ?? item.date, official: old.official || item.official, named: old.named || item.named, prior: old.prior + weight / (rank + 8) });
     });
     const searches = [];
-    const queries = [[req.query, 1]];
-    if (profile?.search) queries.push([roleQuery(profile, req.query), 1]);
+    const queries = [[req.topic, 1]];
+    if (profile?.search) queries.push([roleQuery(profile, req.topic), 1]);
     if (req.searchUrl) {
       // Signed-in replies stay out of the shared cache.
       for (const [query, weight] of queries) searches.push({ name: "site", weight, run: () => siteSearch(req.searchUrl, query, { signal, cookie: req.cookie, allowPrivate }), key: req.cookie ? null : `site ${req.searchUrl} ${query}` });
     } else {
       for (const p of providers()) {
         for (const [query, weight] of p.once ? queries.slice(0, 1) : queries) {
-          searches.push({ name: p.name, weight: weight * p.weight, run: () => p.search(query, { signal }), key: `${p.name} ${query}` });
+          searches.push({ name: p.name, weight: weight * p.weight, run: () => p.search(p.name === "standards" ? req.query : query, { signal }), key: `${p.name} ${p.name === "standards" ? req.query : query}` });
         }
       }
     }
@@ -286,7 +286,7 @@ export function createFind({ fetchPage, providers = webProviders, allowPrivate =
 
   return async function find(body) {
     const req = validate(body);
-    const q = describe(req.query);
+    const q = describe(req.topic);
     const profile = roleProfile(req.role);
     const total = AbortSignal.timeout(TOTAL_MS);
     const pool = await gather(req, q, profile, AbortSignal.any([total, AbortSignal.timeout(SEARCH_MS)]));

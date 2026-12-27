@@ -1,5 +1,6 @@
 import { load } from 'cheerio';
-import { estimateTokens, makeWarning, tokenizeQuery } from '../contract.js';
+import { estimateTokens, makeWarning } from '../contract.js';
+import { focus, terms, tokens as wordsOf } from '../find/text.mjs';
 import { extractHiddenContent } from './hidden.js';
 
 function cleanText(raw) {
@@ -119,30 +120,41 @@ function serializeTable($, tableEl) {
   return `${caption ? `Table: ${caption}\n` : ''}${headerLine}${rows.join('\n')}`.trim();
 }
 
-function scoreSlice(slice, queryTokens) {
-  if (slice.isUntrusted) return -1;
-  if (queryTokens.length === 0) return 0;
+const BACK_MATTER = /^(?:references|notes|citations|bibliography|see also|external links|further reading|sources)\b/i;
 
-  const titleLower = slice.title.toLowerCase();
-  const contentLower = slice.content.toLowerCase();
-  let score = 0;
-
-  for (const token of queryTokens) {
-    const inTitle = titleLower.includes(token);
-    const inContent = contentLower.includes(token);
-    if (inTitle || inContent) {
-      score += 4;
-      if (inTitle) score += 2;
-    }
-  }
-
-  return score;
+/**
+ * One score per slice. Rare words count more than common ones, and the best single
+ * row or sentence counts most: an answer has its words together, not spread around.
+ */
+function scoreSlices(slices, query) {
+  const asked = terms(focus(query));
+  if (asked.length === 0) return slices.map(() => 0);
+  const parsed = slices.map((s) => ({ title: new Set(wordsOf(s.title)), lines: s.content.split(/\n|(?<=[.!?])\s+/).map((l) => new Set(wordsOf(l))) }));
+  const has = parsed.map((p) => new Set([...p.title, ...p.lines.flatMap((l) => [...l])]));
+  const idf = new Map(asked.map((t) => [t, Math.log(1 + slices.length / (0.5 + has.filter((h) => h.has(t)).length))]));
+  const wantsTable = /\b(?:table|sheets?|registry|rankings?|standings|statements?|column|row)\b/i.test(query);
+  const sum = (set) => asked.reduce((n, t) => n + (set.has(t) ? idf.get(t) : 0), 0);
+  return slices.map((s, i) => {
+    if (s.isUntrusted) return -1;
+    // A row is read together with the title above it.
+    let best = 0;
+    for (const line of parsed[i].lines) best = Math.max(best, asked.reduce((n, t) => n + (line.has(t) ? idf.get(t) : parsed[i].title.has(t) ? 0.8 * idf.get(t) : 0), 0));
+    const score = 0.6 * sum(has[i]) + 1.5 * best + 0.4 * sum(parsed[i].title);
+    return score * (BACK_MATTER.test(s.title) ? 0.4 : 1) * (wantsTable && s.kind === 'table' ? 1.2 : 1);
+  });
 }
 
 const MAX_SECTION_TOKENS = 350;
 const MAX_SECTION_CHARS = MAX_SECTION_TOKENS * 4;
 const MAX_TABLE_TOKENS = 400;
 const MAX_TABLE_CHARS = MAX_TABLE_TOKENS * 4;
+
+const BLOCK = new Set(['address', 'article', 'aside', 'blockquote', 'dd', 'details', 'div', 'dl', 'dt', 'figure', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'header', 'li', 'main', 'nav', 'ol', 'p', 'pre', 'section', 'table', 'ul']);
+
+function hasBlockInside(node) {
+  return (node.children || []).some((c) => c.type === 'tag' && (BLOCK.has(c.tagName) || hasBlockInside(c)));
+}
 
 function cleanHeading(raw) {
   return cleanText(raw).replace(/\s*[#¶]+$/, '').trim();
@@ -347,6 +359,7 @@ export function parseHtmlToSlices(html, { fallbackDate = null } = {}) {
 
   let currentTitle = cleanText($('title').text()) || 'Overview';
   let currentParts = [];
+  let sawHeading = false;
 
   const flushSection = () => {
     sectionCount = pushSectionSlices(slices, sectionCount, currentTitle, currentParts);
@@ -358,6 +371,7 @@ export function parseHtmlToSlices(html, { fallbackDate = null } = {}) {
     const tag = (node.tagName || '').toLowerCase();
 
     if (/^h[1-4]$/.test(tag)) {
+      sawHeading = true;
       flushSection();
       const heading = cleanHeading($node.text());
       if (heading) currentTitle = heading;
@@ -365,12 +379,14 @@ export function parseHtmlToSlices(html, { fallbackDate = null } = {}) {
     }
 
     if (tag === 'table') {
+      // Filings have no heading tags: the short lines above a table are its title.
+      const above = sawHeading ? '' : currentParts.slice(-4).filter((t) => t.length <= 90 && /\p{L}{3}/u.test(t)).join(' - ').slice(-160);
       flushSection();
       const tableText = serializeTable($, node);
       if (tableText) {
         tableCount += 1;
         const caption = cleanText($node.find('caption').text());
-        const tableTitle = caption || `${currentTitle} (table ${tableCount})`;
+        const tableTitle = caption || `${above || currentTitle} (table ${tableCount})`;
         const baseSlug = slugify(tableTitle);
         const chunks = splitTableIntoChunks(tableText);
         if (chunks.length === 1) {
@@ -402,13 +418,21 @@ export function parseHtmlToSlices(html, { fallbackDate = null } = {}) {
       return;
     }
 
-    $node.children().each((_, child) => {
+    // Many pages write their text in plain <div>s, without <p>.
+    if (!hasBlockInside(node)) {
+      const text = cleanText($node.text());
+      if (text) currentParts.push(text);
+      return;
+    }
+    $node.contents().each((_, child) => {
       if (child.type === 'tag') walk(child);
+      else if (child.type === 'text' && cleanText(child.data).length > 1) currentParts.push(cleanText(child.data));
     });
   };
 
-  $root.children().each((_, child) => {
+  $root.contents().each((_, child) => {
     if (child.type === 'tag') walk(child);
+    else if (child.type === 'text' && cleanText(child.data).length > 1) currentParts.push(cleanText(child.data));
   });
   flushSection();
 
@@ -432,9 +456,9 @@ export function parseHtmlToSlices(html, { fallbackDate = null } = {}) {
 }
 
 export function rankOutline(slices, query) {
-  const queryTokens = tokenizeQuery(query);
+  const scores = scoreSlices(slices, query);
   return slices
-    .map((slice, index) => ({ slice, index, score: scoreSlice(slice, queryTokens) }))
+    .map((slice, index) => ({ slice, index, score: scores[index] }))
     .sort((a, b) => (b.score - a.score) || (a.index - b.index))
     .map(({ slice }) => ({
       slice_id: slice.slice_id,

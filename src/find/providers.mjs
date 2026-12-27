@@ -1,6 +1,6 @@
 // Where candidates come from. Each provider returns [{ url, title, snippet, date }]
 // in its own order. Keys come from the environment, never from the repo.
-import { attrs, canonicalUrl, htmlToText, squash, terms } from "./text.mjs";
+import { attrs, canonicalUrl, htmlToText, namesIn, squash, terms } from "./text.mjs";
 import { parseDate, yearsIn } from "./dates.mjs";
 import { fetchText } from "./net.mjs";
 
@@ -49,9 +49,16 @@ async function duckduckgo(query, { signal }) {
 }
 
 async function wikipedia(query, { signal }) {
-  const words = terms(query).slice(0, 9).join(" ");
-  const data = await getJson(`https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=8&srprop=snippet|timestamp&srsearch=${encodeURIComponent(words)}`, { signal });
-  return (data.query?.search ?? []).map((r) => ({
+  // Every word must match, so a long question finds nothing: relax it step by step.
+  const names = namesIn(query);
+  const attempts = [terms(query).slice(0, 9).join(" "), names.slice(0, 6).join(" "), [...new Set([...names, ...terms(query)])].slice(0, 9).join(" OR ")];
+  const found = new Map();
+  for (const words of [...new Set(attempts)].filter(Boolean)) {
+    const data = await getJson(`https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=8&srprop=snippet|timestamp&srsearch=${encodeURIComponent(words)}`, { signal });
+    for (const r of data.query?.search ?? []) if (!found.has(r.title)) found.set(r.title, r);
+    if (found.size >= 5) break;
+  }
+  return [...found.values()].slice(0, 12).map((r) => ({
     url: `https://en.wikipedia.org/wiki/${encodeURIComponent(r.title.replaceAll(" ", "_")).replace(/%2C/g, ",").replace(/%3A/g, ":")}`,
     title: r.title, snippet: htmlToText(r.snippet), date: parseDate(r.timestamp),
   }));
@@ -89,7 +96,17 @@ export function filerNamed(display, query) {
 /** Company filings, straight from the regulator's own full-text search. */
 async function secFilings(query, { signal }) {
   if (!/\b(?:10-?k|annual report|balance sheet|(?:total|current) assets|goodwill|deferred tax)\b/i.test(query)) return [];
-  const params = new URLSearchParams({ q: terms(query).slice(0, 12).join(" ").replace(/\b10k\b/, "10-K"), forms: "10-K" });
+  const names = namesIn(query).filter((w) => !/^(?:\d+|10-K|FY\d*|Co|Corp|Corporation|Company|Inc)$/i.test(w));
+  // The filing search needs every word, so the company's name alone is the fallback.
+  for (const words of [terms(query).slice(0, 12).join(" ").replace(/\b10k\b/, "10-K"), names.slice(0, 3).join(" "), names[0]]) {
+    const found = words ? await filings(words, query, signal) : [];
+    if (found.length) return found;
+  }
+  return [];
+}
+
+async function filings(words, query, signal) {
+  const params = new URLSearchParams({ q: words, forms: "10-K" });
   const year = Math.min(...yearsIn(query));
   if (Number.isFinite(year)) {
     params.set("dateRange", "custom");
