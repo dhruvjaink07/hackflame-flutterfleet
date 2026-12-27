@@ -1,18 +1,10 @@
 // Person C owns proof: login detection, exact-quote claim verification, and Blocker 10 memory.
 import { tokenizeQuery } from '../contract.js';
+import { detectLogin } from './login.js';
 
-export function detectLoginWall(html, status = 200) {
-  if (status === 401 || status === 403) {
-    return { loginRequired: true, reason: `HTTP ${status}` };
-  }
-  const sample = (html || '').toLowerCase();
-  const hasLoginPhrase = /sign in to continue|log in to continue|please sign in|please log in|authentication required|must be logged in/.test(sample);
-  const hasPasswordInput = /type\s*=\s*["']password["']/.test(sample);
-  const textLen = sample.replace(/<script[\s\S]*?<\/script>/g, '').replace(/<style[\s\S]*?<\/style>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().length;
-  if ((hasLoginPhrase || hasPasswordInput) && textLen < 900) {
-    return { loginRequired: true, reason: 'Login wall detected in response body.' };
-  }
-  return { loginRequired: false, reason: null };
+export function detectLoginWall(html, status = 200, { finalUrl, requestedUrl } = {}) {
+  if (!detectLogin({ status, html: html || '', finalUrl, requestedUrl })) return { loginRequired: false, reason: null };
+  return { loginRequired: true, reason: status === 401 || status === 403 ? `HTTP ${status}` : 'Login page instead of the requested content.' };
 }
 
 function splitSentences(text) {

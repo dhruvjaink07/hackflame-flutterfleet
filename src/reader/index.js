@@ -70,7 +70,7 @@ export async function inspectPage({ url, query, skipCache = false, account = nul
     warnings.push(makeWarning('outdated', `Page content changed since last fetch (${page.previousHash} -> ${page.contentHash}).`));
   }
 
-  const login = detectLoginWall(page.html, page.status);
+  const login = detectLoginWall(page.html, page.status, { finalUrl: page.finalUrl, requestedUrl: page.url });
   if (login.loginRequired) {
     warnings.push(makeWarning('login_required', login.reason));
     return {
@@ -120,7 +120,7 @@ export async function openSlice({ url, slice_id: sliceId, skipCache = false, acc
   }
 
   const page = await fetchPage(url, { skipCache, account });
-  const login = detectLoginWall(page.html, page.status);
+  const login = detectLoginWall(page.html, page.status, { finalUrl: page.finalUrl, requestedUrl: page.url });
   if (login.loginRequired) {
     throw new ApiError('blocked', login.reason, 403);
   }
